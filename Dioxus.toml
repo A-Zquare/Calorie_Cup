@@ -1,0 +1,72 @@
+[application]
+name = "Calorie Cup"
+asset_dir = "assets"
+out_dir = "dist"
+android_main_activity = "android/MainActivity.kt"
+
+[bundle]
+identifier = "app.caloriecup.mobile"
+publisher = "Calorie Cup"
+icon = ["assets/icons/icon.png"]
+resources = ["assets/*"]
+copyright = "Copyright (c) 2026 Calorie Cup"
+category = "Health & Fitness"
+short_description = "AI-powered personal nutrition and weight-loss companion"
+long_description = """
+Calorie Cup adapts to your real lifestyle, budget, and daily walking habits
+to support sustainable fat loss while preserving muscle and nutrition.
+"""
+
+[android]
+min_sdk = 26
+target_sdk = 35
+compile_sdk = 35
+identifier = "app.caloriecup.mobile"
+gradle_dependencies = [
+    "androidx.health.connect:connect-client:1.1.0",
+    "org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1",
+]
+
+[android.application]
+supports_rtl = true
+uses_cleartext_traffic = false
+
+[android.permissions]
+"android.permission.INTERNET" = { description = "Connect to AI nutrition providers" }
+"android.permission.ACCESS_NETWORK_STATE" = { description = "Detect offline vs online state" }
+"android.permission.POST_NOTIFICATIONS" = { description = "Send meal, water, and walking reminders" }
+"android.permission.SCHEDULE_EXACT_ALARM" = { description = "Deliver timely meal reminders" }
+"android.permission.RECEIVE_BOOT_COMPLETED" = { description = "Restore reminders after device reboot" }
+"android.permission.health.READ_STEPS" = { description = "Read daily step count from Health Connect" }
+"android.permission.health.READ_DISTANCE" = { description = "Read walking distance from Health Connect" }
+"android.permission.health.READ_EXERCISE" = { description = "Read exercise sessions from Health Connect" }
+"android.permission.health.READ_ACTIVE_CALORIES_BURNED" = { description = "Read active energy expenditure from Health Connect" }
+
+[android.raw]
+manifest = """
+<queries>
+    <package android:name="com.google.android.apps.healthdata" />
+</queries>
+"""
+application = """
+<receiver
+    android:name="dev.dioxus.main.ReminderReceiver"
+    android:exported="false" />
+<activity
+    android:name="dev.dioxus.main.PermissionsRationaleActivity"
+    android:exported="true">
+    <intent-filter>
+        <action android:name="androidx.health.ACTION_SHOW_PERMISSIONS_RATIONALE" />
+    </intent-filter>
+</activity>
+<activity-alias
+    android:name="ViewPermissionUsageActivity"
+    android:exported="true"
+    android:targetActivity="dev.dioxus.main.PermissionsRationaleActivity"
+    android:permission="android.permission.START_VIEW_PERMISSION_USAGE">
+    <intent-filter>
+        <action android:name="android.intent.action.VIEW_PERMISSION_USAGE" />
+        <category android:name="android.intent.category.HEALTH_PERMISSIONS" />
+    </intent-filter>
+</activity-alias>
+"""

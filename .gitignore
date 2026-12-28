@@ -1,0 +1,33 @@
+# Rust / Cargo
+/target/
+**/*.rs.bk
+Cargo.lock
+
+# Dioxus CLI
+/.dx/
+/dist/
+/public/
+
+# Android / Gradle build artifacts
+/android/.gradle/
+/android/build/
+/android/app/build/
+/android/local.properties
+*.apk
+*.aab
+*.ap_
+*.dex
+*.keystore
+*.jks
+
+# Local environment & secrets (never commit real API keys!)
+.env
+.env.local
+*.db
+*.db-shm
+*.db-wal
+
+# IDE / OS
+.DS_Store
+.idea/
+*.iml
