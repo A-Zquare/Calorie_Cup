@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 use anyhow::Result;
 
@@ -7,11 +8,17 @@ use crate::native::{
     HealthConnectActivityPayload, HealthConnectAvailability, HealthConnectStatus, NativeBridge,
 };
 
-pub struct DesktopNativeBridge;
+/// Desktop/host fallback bridge.
+/// Keeps BYOK keys strictly in process memory (never written plaintext to SQLite or disk).
+pub struct DesktopNativeBridge {
+    in_memory_vault: Mutex<String>,
+}
 
 impl DesktopNativeBridge {
     pub fn new() -> Self {
-        Self
+        Self {
+            in_memory_vault: Mutex::new("{}".to_string()),
+        }
     }
 }
 
@@ -70,5 +77,22 @@ impl NativeBridge for DesktopNativeBridge {
         _date: &str,
     ) -> Result<Option<HealthConnectActivityPayload>> {
         Ok(None)
+    }
+
+    fn save_encrypted_secrets(&self, json: &str) -> Result<()> {
+        let mut guard = self
+            .in_memory_vault
+            .lock()
+            .map_err(|_| anyhow::anyhow!("vault mutex poisoned"))?;
+        *guard = json.to_string();
+        Ok(())
+    }
+
+    fn load_encrypted_secrets(&self) -> Result<String> {
+        let guard = self
+            .in_memory_vault
+            .lock()
+            .map_err(|_| anyhow::anyhow!("vault mutex poisoned"))?;
+        Ok(guard.clone())
     }
 }

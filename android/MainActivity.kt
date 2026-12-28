@@ -11,6 +11,9 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.result.ActivityResultLauncher
@@ -33,14 +36,22 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.security.KeyStore
 import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 
 typealias BuildConfig = app.caloriecup.mobile.BuildConfig
 
 private const val REMINDER_CHANNEL_ID = "calorie_cup_reminders"
+private const val KEYSTORE_ALIAS = "calorie_cup_byok_aes_v1"
+private const val VAULT_FILENAME = "calorie_cup_keystore.enc"
 
 class MainActivity : WryActivity() {
     private val healthPermissions: Set<String> = setOf(
@@ -64,6 +75,80 @@ class MainActivity : WryActivity() {
         hcPermissionLauncher = registerForActivityResult(
             PermissionController.createRequestPermissionResultContract()
         ) { _ -> }
+    }
+
+    @Suppress("unused")
+    fun bridgeSaveEncryptedSecrets(plaintextJson: String): Boolean {
+        return try {
+            val secretKey = getOrCreateKeystoreAesKey()
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, secretKey)
+            val iv = cipher.iv
+            val ciphertext = cipher.doFinal(plaintextJson.toByteArray(Charsets.UTF_8))
+
+            val combined = ByteArray(1 + iv.size + ciphertext.size)
+            combined[0] = iv.size.toByte()
+            System.arraycopy(iv, 0, combined, 1, iv.size)
+            System.arraycopy(ciphertext, 0, combined, 1 + iv.size, ciphertext.size)
+
+            val encoded = Base64.encodeToString(combined, Base64.NO_WRAP)
+            val vaultFile = File(filesDir, VAULT_FILENAME)
+            vaultFile.writeText(encoded, Charsets.UTF_8)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    @Suppress("unused")
+    fun bridgeLoadEncryptedSecrets(): String {
+        return try {
+            val vaultFile = File(filesDir, VAULT_FILENAME)
+            if (!vaultFile.exists()) {
+                return "{}"
+            }
+            val encoded = vaultFile.readText(Charsets.UTF_8).trim()
+            if (encoded.isEmpty()) {
+                return "{}"
+            }
+            val combined = Base64.decode(encoded, Base64.NO_WRAP)
+            if (combined.size < 14) {
+                return "{}"
+            }
+            val ivLen = combined[0].toInt() and 0xFF
+            if (ivLen <= 0 || combined.size <= 1 + ivLen) {
+                return "{}"
+            }
+            val iv = combined.copyOfRange(1, 1 + ivLen)
+            val ciphertext = combined.copyOfRange(1 + ivLen, combined.size)
+
+            val secretKey = getOrCreateKeystoreAesKey()
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, secretKey, GCMParameterSpec(128, iv))
+            val plaintext = cipher.doFinal(ciphertext)
+            String(plaintext, Charsets.UTF_8)
+        } catch (_: Exception) {
+            "{}"
+        }
+    }
+
+    private fun getOrCreateKeystoreAesKey(): SecretKey {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val existing = ks.getKey(KEYSTORE_ALIAS, null) as? SecretKey
+        if (existing != null) {
+            return existing
+        }
+        val keyGenerator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        val spec = KeyGenParameterSpec.Builder(
+            KEYSTORE_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .build()
+        keyGenerator.init(spec)
+        return keyGenerator.generateKey()
     }
 
     @Suppress("unused")

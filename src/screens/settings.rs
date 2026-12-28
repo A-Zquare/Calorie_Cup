@@ -1,11 +1,12 @@
 use dioxus::prelude::*;
 
+use crate::ai::key_manager::{KeyHealthMetadata, KeyValidityStatus, RotationStrategy};
 use crate::components::common::SectionHeader;
 use crate::core::nutrition::{apply_custom_calorie_target, calculate_nutrition_goals};
 use crate::database::repositories::{
-    ai_repo::AiRepository, notification_repo::NotificationRepository, user_repo::UserRepository,
+    notification_repo::NotificationRepository, user_repo::UserRepository,
 };
-use crate::models::{AiProviderKind, CookingAvailability, NotificationSetting};
+use crate::models::{CookingAvailability, NotificationSetting};
 use crate::state::AppState;
 
 #[component]
@@ -178,33 +179,30 @@ fn NotificationSettingRow(
 #[component]
 pub fn AiSettingsScreen(on_back: EventHandler<()>) -> Element {
     let mut state = use_context::<AppState>();
-    let svc = state.svc();
-    let initial = AiRepository::new(&svc.db)
-        .get_ai_settings()
-        .unwrap_or_default();
+    let mut tick = use_signal(|| 0usize);
+    let _ = *tick.read();
 
-    let init_provider = initial.provider;
-    let init_gem_key = initial.gemini_api_key.clone();
-    let init_gem_model = initial.gemini_model.clone();
-    let init_groq_key = initial.groq_api_key.clone();
-    let init_groq_model = initial.groq_model.clone();
-    let init_proxy_url = initial.proxy_url.clone();
-    let init_proxy_token = initial.proxy_token.clone();
-    let init_prompt_tok = initial.total_prompt_tokens;
-    let init_comp_tok = initial.total_completion_tokens;
+    let cfg = state.svc().get_byok_config().unwrap_or_default();
+    let init_model = cfg.model.clone();
+    let init_auto_failover = cfg.auto_failover;
+    let init_strategy = cfg.rotation_strategy;
+    let init_timeout = cfg.timeout_secs.to_string();
 
-    let mut provider = use_signal(move || init_provider);
-    let mut gemini_key = use_signal(move || init_gem_key);
-    let mut gemini_model = use_signal(move || init_gem_model);
-    let mut groq_key = use_signal(move || init_groq_key);
-    let mut groq_model = use_signal(move || init_groq_model);
-    let mut proxy_url = use_signal(move || init_proxy_url);
-    let mut proxy_token = use_signal(move || init_proxy_token);
+    let mut model = use_signal(move || init_model);
+    let mut auto_failover = use_signal(move || init_auto_failover);
+    let mut strategy = use_signal(move || init_strategy);
+    let mut timeout_secs = use_signal(move || init_timeout);
+    let mut testing_all = use_signal(|| false);
+
+    let active_key_text = cfg
+        .active_slot
+        .map(|s| format!("{} ({})", s.label(), s.id()))
+        .unwrap_or_else(|| "None active".to_string());
 
     rsx! {
         SectionHeader {
-            title: "AI Provider Settings".to_string(),
-            subtitle: Some("Gemini, Groq, or serverless proxy configuration".to_string()),
+            title: "AI Settings (BYOK)".to_string(),
+            subtitle: Some("Groq provider with 3 encrypted API key slots & automatic failover".to_string()),
         }
 
         div { class: "cc-content",
@@ -215,67 +213,268 @@ pub fn AiSettingsScreen(on_back: EventHandler<()>) -> Element {
             }
 
             div { class: "cc-card-soft",
-                strong { style: "font-size: 13px;", "Security Note" }
+                div { class: "cc-row", style: "margin-bottom: 4px;",
+                    strong { style: "font-size: 13px;", "Current Provider: Groq (BYOK)" }
+                    span { class: "cc-chip cc-chip-active", "Active: {active_key_text}" }
+                }
                 p { style: "font-size: 12px; margin: 4px 0 0 0; color: var(--cc-text-muted);",
-                    "Never hardcode API keys in source code or public APKs. Use personal API keys below only for local/personal builds, or configure an HTTPS serverless proxy for public distribution."
+                    "Keys are encrypted via Android Keystore AES-256-GCM on Android devices. Plaintext keys are never stored in SQLite, ordinary preferences, or logs, and are masked immediately after saving."
                 }
             }
 
             div { class: "cc-card", style: "display: flex; flex-direction: column; gap: 10px;",
+                div { style: "font-size: 14px; font-weight: 700;", "Groq Model & Failover Strategy" }
                 div {
-                    label { class: "cc-label", "Active AI Provider" }
-                    select {
-                        class: "cc-select",
-                        value: "{provider.read().as_str()}",
-                        onchange: move |e| provider.set(AiProviderKind::from_str_lossy(&e.value())),
-                        option { value: "gemini", "Google Gemini" }
-                        option { value: "groq", "Groq" }
-                        option { value: "custom_proxy", "HTTPS Serverless Proxy" }
+                    label { class: "cc-label", "Model Name (configurable)" }
+                    input {
+                        class: "cc-input",
+                        placeholder: "e.g., llama-3.3-70b-versatile",
+                        value: "{model}",
+                        oninput: move |e| model.set(e.value()),
+                    }
+                    div { style: "display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px;",
+                        for preset in ["llama-3.3-70b-versatile", "llama-3.1-8b-instant", "qwen/qwen3-32b"] {
+                            button {
+                                class: "cc-chip",
+                                style: "cursor: pointer;",
+                                onclick: move |_| model.set(preset.to_string()),
+                                "{preset}"
+                            }
+                        }
                     }
                 }
 
-                div {
-                    label { class: "cc-label", "Gemini API Key (Personal Dev)" }
-                    input { class: "cc-input", r#type: "password", value: "{gemini_key}", oninput: move |e| gemini_key.set(e.value()) }
-                    label { class: "cc-label", style: "margin-top: 6px;", "Gemini Model" }
-                    input { class: "cc-input", value: "{gemini_model}", oninput: move |e| gemini_model.set(e.value()) }
+                div { class: "cc-row",
+                    div {
+                        div { style: "font-size: 13px; font-weight: 600;", "Automatic Failover" }
+                        div { style: "font-size: 11px; color: var(--cc-text-muted);",
+                            "Automatically rotate to the next healthy key on 429/401/5xx/timeouts"
+                        }
+                    }
+                    button {
+                        class: if *auto_failover.read() { "cc-chip cc-chip-active" } else { "cc-chip" },
+                        style: "cursor: pointer;",
+                        onclick: move |_| {
+                            let cur = *auto_failover.read();
+                            auto_failover.set(!cur);
+                        },
+                        if *auto_failover.read() { "Enabled" } else { "Disabled" }
+                    }
                 }
 
-                div {
-                    label { class: "cc-label", "Groq API Key (Personal Dev)" }
-                    input { class: "cc-input", r#type: "password", value: "{groq_key}", oninput: move |e| groq_key.set(e.value()) }
-                    label { class: "cc-label", style: "margin-top: 6px;", "Groq Model" }
-                    input { class: "cc-input", value: "{groq_model}", oninput: move |e| groq_model.set(e.value()) }
+                div { class: "cc-grid-2",
+                    div {
+                        label { class: "cc-label", "Rotation Strategy" }
+                        select {
+                            class: "cc-select",
+                            value: "{strategy.read().as_str()}",
+                            onchange: move |e| strategy.set(RotationStrategy::from_str_lossy(&e.value())),
+                            option { value: "primary_first", "Primary-first (Key 1 → 2 → 3)" }
+                            option { value: "round_robin", "Round-robin" }
+                        }
+                    }
+                    div {
+                        label { class: "cc-label", "Timeout (seconds)" }
+                        input {
+                            class: "cc-input",
+                            r#type: "number",
+                            value: "{timeout_secs}",
+                            oninput: move |e| timeout_secs.set(e.value()),
+                        }
+                    }
                 }
 
-                div {
-                    label { class: "cc-label", "Serverless Proxy URL (HTTPS)" }
-                    input { class: "cc-input", placeholder: "https://...", value: "{proxy_url}", oninput: move |e| proxy_url.set(e.value()) }
-                    label { class: "cc-label", style: "margin-top: 6px;", "Proxy Bearer Token (optional)" }
-                    input { class: "cc-input", r#type: "password", value: "{proxy_token}", oninput: move |e| proxy_token.set(e.value()) }
+                div { style: "display: flex; gap: 8px;",
+                    button {
+                        class: "cc-btn cc-btn-primary",
+                        style: "flex: 1;",
+                        onclick: move |_| {
+                            let t = timeout_secs.read().parse::<u64>().unwrap_or(25);
+                            match state.svc().update_byok_preferences(
+                                model.read().clone(),
+                                *auto_failover.read(),
+                                *strategy.read(),
+                                t,
+                            ) {
+                                Ok(_) => {
+                                    let next = *tick.read() + 1;
+                                    tick.set(next);
+                                    state.notify("Saved Groq model & rotation preferences.");
+                                }
+                                Err(e) => state.notify(e.safe_user_message()),
+                            }
+                        },
+                        "Save Preferences"
+                    }
+                    button {
+                        class: "cc-btn cc-btn-soft",
+                        disabled: *testing_all.read(),
+                        onclick: move |_| {
+                            testing_all.set(true);
+                            let svc = state.svc();
+                            spawn(async move {
+                                match svc.test_groq_connection(None).await {
+                                    Ok(c) => {
+                                        state.notify(format!("Connected via {} ({}).", c.slot_used.label(), c.model));
+                                    }
+                                    Err(e) => state.notify(e.safe_user_message()),
+                                }
+                                testing_all.set(false);
+                                let next = *tick.read() + 1;
+                                tick.set(next);
+                            });
+                        },
+                        if *testing_all.read() { "Testing..." } else { "Test Connection" }
+                    }
                 }
 
                 div { style: "font-size: 12px; color: var(--cc-text-muted);",
-                    "Tracked usage: {init_prompt_tok} prompt tokens • {init_comp_tok} completion tokens"
+                    "Total usage: {cfg.total_prompt_tokens} prompt tokens • {cfg.total_completion_tokens} completion tokens"
                 }
+            }
 
+            for key_meta in cfg.keys {
+                {
+                    let active_match = cfg.active_slot == Some(key_meta.slot);
+                    rsx! {
+                        GroqKeySlotCard {
+                            meta: key_meta,
+                            is_active: active_match,
+                            on_changed: move |_| {
+                                let next = *tick.read() + 1;
+                                tick.set(next);
+                            },
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn GroqKeySlotCard(
+    meta: KeyHealthMetadata,
+    is_active: bool,
+    on_changed: EventHandler<()>,
+) -> Element {
+    let mut state = use_context::<AppState>();
+    let mut key_draft = use_signal(String::new);
+    let mut testing = use_signal(|| false);
+    let slot = meta.slot;
+
+    let health_badge = if !meta.configured {
+        "Empty".to_string()
+    } else if !meta.enabled {
+        "Paused".to_string()
+    } else {
+        meta.validity.label().to_string()
+    };
+
+    let health_style = if !meta.configured || !meta.enabled {
+        ""
+    } else {
+        match meta.validity {
+            KeyValidityStatus::Valid => "background: var(--cc-primary); color: #fff; border-color: var(--cc-primary);",
+            KeyValidityStatus::Invalid | KeyValidityStatus::Unavailable => "background: rgba(184,92,92,0.18); color: var(--cc-danger); border-color: var(--cc-danger);",
+            KeyValidityStatus::RateLimited => "background: rgba(201,138,75,0.2); color: var(--cc-amber); border-color: var(--cc-amber);",
+            KeyValidityStatus::Unchecked => "",
+        }
+    };
+
+    rsx! {
+        div { class: "cc-card",
+            div { class: "cc-row", style: "margin-bottom: 6px;",
+                div {
+                    strong { style: "font-size: 14px;",
+                        "{slot.label()}"
+                        if is_active { " • Active" }
+                    }
+                    div { style: "font-size: 12px; color: var(--cc-text-muted);",
+                        if meta.configured {
+                            "Stored: {meta.masked_preview} • Requests: {meta.request_count}"
+                        } else {
+                            "Not configured ({slot.id()})"
+                        }
+                    }
+                }
+                span { class: "cc-chip", style: "{health_style}", "{health_badge}" }
+            }
+
+            if meta.configured {
+                div { style: "font-size: 11px; color: var(--cc-text-muted); margin-bottom: 8px;",
+                    "Failure: {meta.failure_category.label()}"
+                    if let Some(ref ok_at) = meta.last_success_at {
+                        " • Last OK: {ok_at}"
+                    }
+                }
+            }
+
+            div { style: "display: flex; gap: 8px; margin-bottom: 8px;",
+                input {
+                    class: "cc-input",
+                    r#type: "password",
+                    placeholder: if meta.configured { "Enter new key to replace..." } else { "Paste Groq API key (gsk_...)" },
+                    value: "{key_draft}",
+                    oninput: move |e| key_draft.set(e.value()),
+                }
                 button {
                     class: "cc-btn cc-btn-primary",
+                    disabled: key_draft.read().trim().is_empty(),
                     onclick: move |_| {
-                        let mut updated = initial.clone();
-                        updated.provider = *provider.read();
-                        updated.gemini_api_key = gemini_key.read().trim().to_string();
-                        updated.gemini_model = gemini_model.read().trim().to_string();
-                        updated.groq_api_key = groq_key.read().trim().to_string();
-                        updated.groq_model = groq_model.read().trim().to_string();
-                        updated.proxy_url = proxy_url.read().trim().to_string();
-                        updated.proxy_token = proxy_token.read().trim().to_string();
-                        match AiRepository::new(&state.svc().db).save_ai_settings(&updated) {
-                            Ok(_) => state.notify("AI settings saved locally."),
-                            Err(e) => state.notify(format!("Error saving AI settings: {}", e)),
+                        let raw = key_draft.read().clone();
+                        match state.svc().add_or_update_groq_key(slot, &raw) {
+                            Ok(_) => {
+                                key_draft.set(String::new());
+                                state.notify(format!("Saved {} securely (masked).", slot.label()));
+                                on_changed.call(());
+                            }
+                            Err(e) => state.notify(e.safe_user_message()),
                         }
                     },
-                    "Save AI Configuration"
+                    if meta.configured { "Update" } else { "Add" }
+                }
+            }
+
+            if meta.configured {
+                div { style: "display: flex; flex-wrap: wrap; gap: 6px;",
+                    button {
+                        class: "cc-btn cc-btn-soft",
+                        style: "padding: 6px 10px; font-size: 12px;",
+                        disabled: *testing.read(),
+                        onclick: move |_| {
+                            testing.set(true);
+                            let svc = state.svc();
+                            spawn(async move {
+                                match svc.test_groq_connection(Some(slot)).await {
+                                    Ok(c) => state.notify(format!("{} healthy ({}).", slot.label(), c.model)),
+                                    Err(e) => state.notify(e.safe_user_message()),
+                                }
+                                testing.set(false);
+                                on_changed.call(());
+                            });
+                        },
+                        if *testing.read() { "Testing..." } else { "Test Key" }
+                    }
+                    button {
+                        class: "cc-btn cc-btn-outline",
+                        style: "padding: 6px 10px; font-size: 12px;",
+                        onclick: move |_| {
+                            let _ = state.svc().set_groq_key_enabled(slot, !meta.enabled);
+                            on_changed.call(());
+                        },
+                        if meta.enabled { "Pause Key" } else { "Resume Key" }
+                    }
+                    button {
+                        class: "cc-btn cc-btn-danger",
+                        style: "padding: 6px 10px; font-size: 12px;",
+                        onclick: move |_| {
+                            let _ = state.svc().remove_groq_key(slot);
+                            state.notify(format!("Removed {}.", slot.label()));
+                            on_changed.call(());
+                        },
+                        "Remove"
+                    }
                 }
             }
         }

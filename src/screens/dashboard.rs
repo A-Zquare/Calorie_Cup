@@ -7,6 +7,8 @@ use crate::components::dashboard::{
 use crate::components::navigation::TabRoute;
 use crate::state::AppState;
 
+const STICKER_CUP_CHEER: Asset = asset!("/assets/images/sticker_cup_cheer.png");
+
 #[component]
 pub fn DashboardScreen(
     on_navigate_tab: EventHandler<TabRoute>,
@@ -23,12 +25,19 @@ pub fn DashboardScreen(
     };
 
     rsx! {
-        SectionHeader {
-            title: greeting,
-            subtitle: Some(format!(
-                "{} • Target {:.1} kg",
-                snap.nutrition.date, snap.user.target_weight_kg
-            )),
+        div { class: "cc-row", style: "padding-right: 16px;",
+            SectionHeader {
+                title: greeting,
+                subtitle: Some(format!(
+                    "{} • Target {:.1} kg",
+                    snap.nutrition.date, snap.user.target_weight_kg
+                )),
+            }
+            img {
+                src: STICKER_CUP_CHEER,
+                alt: "Calorie Cup Mascot",
+                class: "cc-sticker cc-sticker-float",
+            }
         }
 
         div { class: "cc-content",

@@ -13,8 +13,9 @@ Calorie Cup helps users track food naturally (including South/North Indian every
 - **Language & UI:** Rust + [Dioxus 0.7.10](https://dioxuslabs.com/) (`mobile` feature, reactive signals, custom SVG charts, light & dark themes)
 - **Database:** Local SQLite via `rusqlite 0.44` (`bundled` + `backup`), normalized 12-table schema with foreign keys, indexes, transactions, and versioned migrations
 - **Async & Networking:** `tokio 1.48` + `reqwest 0.13` (`rustls` TLS — zero OpenSSL cross-compile friction on Android)
-- **AI Providers:** Provider-independent `AiProvider` trait supporting **Google Gemini**, **Groq**, and an **HTTPS Serverless Proxy** with retry/backoff, timeout handling, Serde JSON validation, and token usage tracking
+- **AI (BYOK):** Groq-only initial provider behind an extensible `AIProvider` trait, supporting up to **3 independent Groq API keys** (`PrimaryFirst` or `RoundRobin` failover, `Retry-After` cooldowns, HTTP error classification, zero plaintext keys in SQLite/logs)
 - **Android Native Bridge (`android/MainActivity.kt` + `src/native/android.rs`):** Minimal Kotlin + JNI bridge extending `WryActivity`:
+  - **Android Keystore AES-256-GCM** encrypted credential storage for BYOK Groq keys (`filesDir/calorie_cup_keystore.enc`)
   - Local scheduled notifications (`NotificationCompat`, `AlarmManager`, `ReminderReceiver`, `POST_NOTIFICATIONS` permission)
   - Android Health Connect (`androidx.health.connect:connect-client:1.1.0`) for steps, walking distance, exercise sessions, and active calories burned, with automatic manual fallback
 
@@ -118,8 +119,9 @@ adb install -r target/dx/calorie_cup/debug/android/app/app/build/outputs/apk/deb
 
 ---
 
-## 5. AI Configuration & Security Guidelines
+## 5. AI BYOK Configuration & Security Limitations
 
-- **Never hardcode API keys** in source code or distribute personal API keys inside a public APK.
-- **Personal / Local Development:** Copy `.env.example` to `.env` or enter your Gemini / Groq key directly inside the app under **Profile → AI Provider Settings** (stored locally in SQLite on your device).
-- **Public Distribution:** Configure `CALORIE_CUP_AI_PROXY_URL` (or the Proxy URL in **AI Provider Settings**) to point to an HTTPS serverless proxy (e.g., Cloudflare Worker) that holds provider credentials server-side.
+- **Initial Provider:** Groq (`AIProvider` trait remains extensible for Gemini or OpenAI-compatible providers in future releases).
+- **Up to 3 Independent Groq Keys:** Configure up to 3 API keys under **Profile → AI Settings (BYOK)** with Primary-first or Round-robin rotation, automatic failover on 429/401/5xx/timeouts, and per-key health indicators.
+- **Android Keystore Encryption:** On Android devices, keys are encrypted via `AndroidKeyStore` (AES-256-GCM) and never stored in plaintext inside SQLite, `SharedPreferences`, or logs. After saving, only a masked preview (e.g. `gsk_••••1234`) is shown in the UI.
+- **BYOK Security Limitations:** Because BYOK credentials reside on the user's own device (for personal use, without a Calorie Cup backend), anyone with root/debugger access to the unlocked device could inspect memory during live API calls, and users remain responsible for their own Groq quota/billing. Never commit `.env` or embed keys into source code or distributed APKs.

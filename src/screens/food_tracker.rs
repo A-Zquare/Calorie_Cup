@@ -5,6 +5,8 @@ use crate::components::food::FoodEstimateReviewCard;
 use crate::models::{BudgetMealOption, CookingAvailability, FoodItem, FoodSource, MealType};
 use crate::state::AppState;
 
+const STICKER_INDIAN_MEAL: Asset = asset!("/assets/images/sticker_indian_meal.svg");
+
 #[component]
 pub fn FoodTrackerScreen() -> Element {
     let mut state = use_context::<AppState>();
@@ -42,13 +44,20 @@ pub fn FoodTrackerScreen() -> Element {
     let pending_opt = state.pending_estimate.read().clone();
 
     rsx! {
-        SectionHeader {
-            title: "Food & Budget".to_string(),
-            subtitle: Some(format!(
-                "Logged {:.0} kcal • Budget left ₹{:.0}",
-                snap.nutrition.consumed.calories,
-                (snap.user.daily_food_budget_inr - snap.nutrition.total_cost_inr).max(0.0)
-            )),
+        div { class: "cc-row", style: "padding-right: 16px;",
+            SectionHeader {
+                title: "Food & Budget".to_string(),
+                subtitle: Some(format!(
+                    "Logged {:.0} kcal • Budget left ₹{:.0}",
+                    snap.nutrition.consumed.calories,
+                    (snap.user.daily_food_budget_inr - snap.nutrition.total_cost_inr).max(0.0)
+                )),
+            }
+            img {
+                src: STICKER_INDIAN_MEAL,
+                alt: "Indian Meal Sticker",
+                class: "cc-sticker cc-sticker-float",
+            }
         }
 
         div { class: "cc-content",

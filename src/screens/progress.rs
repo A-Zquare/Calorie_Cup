@@ -6,6 +6,9 @@ use crate::database::repositories::weight_repo::WeightRepository;
 use crate::native::HealthConnectAvailability;
 use crate::state::AppState;
 
+const STICKER_WALK_GOAL: Asset = asset!("/assets/images/sticker_walk_goal.svg");
+const STICKER_HYDRATION: Asset = asset!("/assets/images/sticker_hydration.svg");
+
 #[component]
 pub fn ProgressScreen() -> Element {
     let mut state = use_context::<AppState>();
@@ -130,7 +133,10 @@ pub fn ProgressScreen() -> Element {
             // Activity & Health Connect Card
             div { class: "cc-card",
                 div { class: "cc-row", style: "margin-bottom: 8px;",
-                    span { style: "font-size: 14px; font-weight: 700;", "Walking & Health Connect" }
+                    div { style: "display: flex; align-items: center; gap: 10px;",
+                        img { src: STICKER_WALK_GOAL, alt: "Walking Sticker", class: "cc-sticker cc-sticker-float", style: "width: 42px; height: 42px;" }
+                        span { style: "font-size: 14px; font-weight: 700;", "Walking & Health Connect" }
+                    }
                     span { class: "cc-chip",
                         if snap.health_connect_status.permissions_granted { "Connected" } else { "Manual / Setup" }
                     }
@@ -194,7 +200,10 @@ pub fn ProgressScreen() -> Element {
             // Water Tracker Card
             div { class: "cc-card",
                 div { class: "cc-row", style: "margin-bottom: 8px;",
-                    span { style: "font-size: 14px; font-weight: 700;", "Water Tracker" }
+                    div { style: "display: flex; align-items: center; gap: 10px;",
+                        img { src: STICKER_HYDRATION, alt: "Hydration Sticker", class: "cc-sticker cc-sticker-pulse", style: "width: 42px; height: 42px;" }
+                        span { style: "font-size: 14px; font-weight: 700;", "Water Tracker" }
+                    }
                     span { class: "cc-chip", "{snap.hydration.consumed_ml} / {snap.hydration.goal_ml} ml" }
                 }
                 div { class: "cc-progress-track", style: "margin-bottom: 10px;",

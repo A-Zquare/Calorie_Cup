@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
-use calorie_cup::ai::food_analyzer::parse_and_validate_food_response;
-use calorie_cup::ai::meal_planner::parse_and_validate_meal_plan;
+use calorie_cup::ai::response_parser::{
+    parse_and_validate_food_response, parse_and_validate_meal_plan,
+};
 use calorie_cup::core::activity::{
     estimate_distance_km_from_steps, estimate_walking_calories_kcal, summarize_daily_activity,
     summarize_daily_hydration,

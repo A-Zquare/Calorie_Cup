@@ -50,6 +50,12 @@ pub trait NativeBridge: Send + Sync {
 
     fn read_health_connect_activity(&self, date: &str)
         -> Result<Option<HealthConnectActivityPayload>>;
+
+    /// Stores serialized credential JSON using Android Keystore AES-256-GCM encryption.
+    fn save_encrypted_secrets(&self, json: &str) -> Result<()>;
+
+    /// Loads and decrypts credential JSON from Android Keystore-backed storage.
+    fn load_encrypted_secrets(&self) -> Result<String>;
 }
 
 pub fn create_native_bridge() -> Arc<dyn NativeBridge> {

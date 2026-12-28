@@ -1,13 +1,12 @@
 use anyhow::Result;
 use rusqlite::{params, OptionalExtension};
 
+use crate::ai::key_manager::GroqByokConfig;
 use crate::database::Database;
-use crate::models::{
-    AiChatRole, AiConversationMessage, AiProviderKind, AiSettings, HabitProfile,
-};
+use crate::models::{AiChatRole, AiConversationMessage, HabitProfile};
 use crate::utils::now_iso;
 
-const AI_SETTINGS_KEY: &str = "ai_settings";
+const BYOK_CONFIG_KEY: &str = "groq_byok_config";
 
 pub struct AiRepository<'a> {
     db: &'a Database,
@@ -18,88 +17,43 @@ impl<'a> AiRepository<'a> {
         Self { db }
     }
 
-    pub fn get_ai_settings(&self) -> Result<AiSettings> {
+    /// Reads ONLY non-secret BYOK configuration & key health metadata.
+    /// Plaintext API keys are never stored in SQLite.
+    pub fn get_byok_config(&self) -> Result<GroqByokConfig> {
         let conn = self.db.conn()?;
         let raw: Option<String> = conn
             .query_row(
                 "SELECT value_json FROM app_settings WHERE key = ?1",
-                [AI_SETTINGS_KEY],
+                [BYOK_CONFIG_KEY],
                 |row| row.get(0),
             )
             .optional()?;
 
-        let mut settings = match raw {
-            Some(json) => serde_json::from_str::<AiSettings>(&json).unwrap_or_default(),
-            None => AiSettings::default(),
+        let mut cfg = match raw {
+            Some(json) => serde_json::from_str::<GroqByokConfig>(&json).unwrap_or_default(),
+            None => GroqByokConfig::default(),
         };
 
-        // Overlay non-empty environment overrides for local development convenience.
-        if let Ok(provider) = std::env::var("CALORIE_CUP_AI_PROVIDER") {
-            if !provider.trim().is_empty() {
-                settings.provider = AiProviderKind::from_str_lossy(&provider);
-            }
-        }
-        if settings.gemini_api_key.trim().is_empty() {
-            if let Ok(k) = std::env::var("GEMINI_API_KEY") {
-                if !k.trim().is_empty() {
-                    settings.gemini_api_key = k;
-                }
-            }
-        }
-        if let Ok(m) = std::env::var("GEMINI_MODEL") {
-            if !m.trim().is_empty() && settings.gemini_model == "gemini-2.5-flash" {
-                settings.gemini_model = m;
-            }
-        }
-        if settings.groq_api_key.trim().is_empty() {
-            if let Ok(k) = std::env::var("GROQ_API_KEY") {
-                if !k.trim().is_empty() {
-                    settings.groq_api_key = k;
-                }
-            }
-        }
         if let Ok(m) = std::env::var("GROQ_MODEL") {
-            if !m.trim().is_empty() && settings.groq_model == "llama-3.3-70b-versatile" {
-                settings.groq_model = m;
+            if !m.trim().is_empty() && cfg.model == "llama-3.3-70b-versatile" {
+                cfg.model = m;
             }
         }
-        if settings.proxy_url.trim().is_empty() {
-            if let Ok(u) = std::env::var("CALORIE_CUP_AI_PROXY_URL") {
-                if !u.trim().is_empty() {
-                    settings.proxy_url = u;
-                }
-            }
-        }
-        if settings.proxy_token.trim().is_empty() {
-            if let Ok(t) = std::env::var("CALORIE_CUP_AI_PROXY_TOKEN") {
-                if !t.trim().is_empty() {
-                    settings.proxy_token = t;
-                }
-            }
-        }
-
-        Ok(settings)
+        cfg.provider = "groq".to_string();
+        Ok(cfg)
     }
 
-    pub fn save_ai_settings(&self, settings: &AiSettings) -> Result<()> {
+    /// Persists ONLY non-secret BYOK configuration & key health metadata.
+    pub fn save_byok_config(&self, cfg: &GroqByokConfig) -> Result<()> {
         let conn = self.db.conn()?;
-        let json = serde_json::to_string(settings)?;
+        let json = serde_json::to_string(cfg)?;
         conn.execute(
             "INSERT INTO app_settings (key, value_json, updated_at)
              VALUES (?1, ?2, ?3)
              ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
-            params![AI_SETTINGS_KEY, json, now_iso()],
+            params![BYOK_CONFIG_KEY, json, now_iso()],
         )?;
         Ok(())
-    }
-
-    pub fn add_token_usage(&self, prompt_tokens: u64, completion_tokens: u64) -> Result<()> {
-        let mut settings = self.get_ai_settings()?;
-        settings.total_prompt_tokens = settings.total_prompt_tokens.saturating_add(prompt_tokens);
-        settings.total_completion_tokens = settings
-            .total_completion_tokens
-            .saturating_add(completion_tokens);
-        self.save_ai_settings(&settings)
     }
 
     pub fn append_message(

@@ -5,6 +5,8 @@ use crate::database::repositories::ai_repo::AiRepository;
 use crate::models::AiChatRole;
 use crate::state::AppState;
 
+const STICKER_CUP_CHEER: Asset = asset!("/assets/images/sticker_cup_cheer.png");
+
 #[component]
 pub fn AiCoachScreen(on_open_ai_settings: EventHandler<()>) -> Element {
     let mut state = use_context::<AppState>();
@@ -14,8 +16,8 @@ pub fn AiCoachScreen(on_open_ai_settings: EventHandler<()>) -> Element {
 
     let _ = *reload_tick.read();
     let svc = state.svc();
+    let byok = svc.get_byok_config().unwrap_or_default();
     let ai_repo = AiRepository::new(&svc.db);
-    let settings = ai_repo.get_ai_settings().unwrap_or_default();
     let messages = ai_repo
         .list_messages(crate::services::DEFAULT_USER_ID, 40)
         .unwrap_or_default();
@@ -29,31 +31,38 @@ pub fn AiCoachScreen(on_open_ai_settings: EventHandler<()>) -> Element {
         "Suggest tomorrow's meals.",
     ];
 
-    let has_credentials = match settings.provider {
-        crate::models::AiProviderKind::Gemini => !settings.gemini_api_key.trim().is_empty(),
-        crate::models::AiProviderKind::Groq => !settings.groq_api_key.trim().is_empty(),
-        crate::models::AiProviderKind::CustomProxy => !settings.proxy_url.trim().is_empty(),
-    };
+    let has_credentials = byok.keys.iter().any(|k| k.configured && k.enabled);
+    let active_label = byok
+        .active_slot
+        .map(|s| s.label().to_string())
+        .unwrap_or_else(|| "No active key".to_string());
 
     rsx! {
-        SectionHeader {
-            title: "AI Nutrition Coach".to_string(),
-            subtitle: Some(format!("Provider: {}", settings.provider.label())),
+        div { class: "cc-row", style: "padding-right: 16px;",
+            SectionHeader {
+                title: "AI Nutrition Coach".to_string(),
+                subtitle: Some(format!("Groq BYOK ({}) • {}", byok.model, active_label)),
+            }
+            img {
+                src: STICKER_CUP_CHEER,
+                alt: "Coach Mascot",
+                class: "cc-sticker cc-sticker-pulse",
+            }
         }
 
         div { class: "cc-content",
             if !has_credentials {
                 div { class: "cc-card-soft",
                     div { style: "font-size: 13px; font-weight: 700; margin-bottom: 4px;",
-                        "Connect Gemini, Groq, or a Serverless Proxy"
+                        "Add Your Groq API Keys (BYOK)"
                     }
                     p { style: "font-size: 12px; color: var(--cc-text-muted); margin: 0 0 10px 0;",
-                        "Add your API key or proxy URL in AI Settings to chat with your personal nutrition coach using live SQLite context."
+                        "Configure up to 3 independent Groq keys with Android Keystore encryption and automatic failover in AI Settings."
                     }
                     button {
                         class: "cc-btn cc-btn-primary",
                         onclick: move |_| on_open_ai_settings.call(()),
-                        "Open AI Settings"
+                        "Open Groq BYOK Settings"
                     }
                 }
             }
@@ -65,7 +74,7 @@ pub fn AiCoachScreen(on_open_ai_settings: EventHandler<()>) -> Element {
                         class: "cc-btn cc-btn-outline",
                         style: "padding: 4px 10px; font-size: 11px;",
                         onclick: move |_| on_open_ai_settings.call(()),
-                        "AI Settings"
+                        "Key & Failover Settings"
                     }
                 }
                 div { style: "display: flex; flex-wrap: wrap; gap: 6px;",
@@ -101,7 +110,7 @@ pub fn AiCoachScreen(on_open_ai_settings: EventHandler<()>) -> Element {
 
                 if messages.is_empty() {
                     p { style: "font-size: 13px; color: var(--cc-text-muted); margin: 8px 0;",
-                        "Ask anything about your meals, budget, protein, walking, or weight trend. Calorie Cup injects your actual daily SQLite context automatically."
+                        "Ask anything about your meals, budget, protein, walking, or weight trend. Calorie Cup injects your live SQLite context automatically."
                     }
                 } else {
                     div { style: "display: flex; flex-direction: column; gap: 8px; max-height: 360px; overflow-y: auto;",
@@ -143,7 +152,7 @@ pub fn AiCoachScreen(on_open_ai_settings: EventHandler<()>) -> Element {
                                         reload_tick.set(next);
                                     }
                                     Err(e) => {
-                                        state.notify(format!("AI Coach error: {}", e));
+                                        state.notify(format!("{}", e));
                                     }
                                 }
                                 sending.set(false);

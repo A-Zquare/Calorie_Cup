@@ -5,10 +5,14 @@ use chrono::{Duration, Local};
 use serde::{Deserialize, Serialize};
 
 use crate::ai::context_builder::build_user_context_prompt;
-use crate::ai::food_analyzer::parse_and_validate_food_response;
+use crate::ai::error::AIError;
 use crate::ai::habit_analyzer::compute_habit_profile;
-use crate::ai::meal_planner::parse_and_validate_meal_plan;
-use crate::ai::provider::build_provider;
+use crate::ai::key_manager::{ApiKeyManager, GroqByokConfig, KeyHealthMetadata, RotationStrategy};
+use crate::ai::key_storage::{KeySlot, KeyStorage, NativeKeystoreStorage};
+use crate::ai::response_parser::{
+    parse_and_validate_food_response, parse_and_validate_meal_plan,
+};
+use crate::ai::{FailoverCompletion, GroqProvider};
 use crate::core::activity::{
     estimate_walking_calories_kcal, summarize_daily_activity, summarize_daily_hydration,
 };
@@ -84,6 +88,8 @@ pub struct DashboardSnapshot {
 pub struct AppService {
     pub db: Database,
     pub bridge: Arc<dyn NativeBridge>,
+    pub key_manager: Arc<ApiKeyManager>,
+    pub groq_provider: Arc<GroqProvider>,
 }
 
 impl AppService {
@@ -99,13 +105,33 @@ impl AppService {
         };
 
         let db = Database::open(db_path)?;
-        let service = Self { db, bridge };
+        let storage: Arc<dyn KeyStorage> = Arc::new(NativeKeystoreStorage::new(bridge.clone()));
+        let key_manager = Arc::new(ApiKeyManager::new(storage, Some(db.clone()))?);
+
+        // Optional local dev .env bootstrap into encrypted vault if slots are empty
+        bootstrap_env_groq_keys(&key_manager);
+
+        let groq_provider = Arc::new(GroqProvider::new(key_manager.clone()));
+        let service = Self {
+            db,
+            bridge,
+            key_manager,
+            groq_provider,
+        };
         service.ensure_defaults()?;
         Ok(service)
     }
 
     pub fn new_with_db(db: Database, bridge: Arc<dyn NativeBridge>) -> Result<Self> {
-        let service = Self { db, bridge };
+        let storage: Arc<dyn KeyStorage> = Arc::new(NativeKeystoreStorage::new(bridge.clone()));
+        let key_manager = Arc::new(ApiKeyManager::new(storage, Some(db.clone()))?);
+        let groq_provider = Arc::new(GroqProvider::new(key_manager.clone()));
+        let service = Self {
+            db,
+            bridge,
+            key_manager,
+            groq_provider,
+        };
         service.ensure_defaults()?;
         Ok(service)
     }
@@ -127,6 +153,44 @@ impl AppService {
         }
         NotificationRepository::new(&self.db).ensure_default_settings(DEFAULT_USER_ID)?;
         Ok(())
+    }
+
+    pub fn get_byok_config(&self) -> Result<GroqByokConfig> {
+        self.key_manager.config_snapshot().map_err(Into::into)
+    }
+
+    pub fn add_or_update_groq_key(
+        &self,
+        slot: KeySlot,
+        raw_key: &str,
+    ) -> Result<KeyHealthMetadata, AIError> {
+        self.key_manager.add_or_update_key(slot, raw_key)
+    }
+
+    pub fn remove_groq_key(&self, slot: KeySlot) -> Result<(), AIError> {
+        self.key_manager.remove_key(slot)
+    }
+
+    pub fn set_groq_key_enabled(&self, slot: KeySlot, enabled: bool) -> Result<(), AIError> {
+        self.key_manager.set_key_enabled(slot, enabled)
+    }
+
+    pub fn update_byok_preferences(
+        &self,
+        model: String,
+        auto_failover: bool,
+        rotation_strategy: RotationStrategy,
+        timeout_secs: u64,
+    ) -> Result<(), AIError> {
+        self.key_manager
+            .update_preferences(model, auto_failover, rotation_strategy, timeout_secs)
+    }
+
+    pub async fn test_groq_connection(
+        &self,
+        slot: Option<KeySlot>,
+    ) -> Result<FailoverCompletion, AIError> {
+        self.groq_provider.test_connection(slot).await
     }
 
     pub fn get_user_and_goals(&self) -> Result<(UserProfile, NutritionGoals)> {
@@ -293,36 +357,38 @@ impl AppService {
         input: &str,
     ) -> Result<(PendingFoodEstimate, bool)> {
         let food_repo = FoodRepository::new(&self.db);
-        let ai_repo = AiRepository::new(&self.db);
-        let settings = ai_repo.get_ai_settings()?;
-
-        if let Ok(provider) = build_provider(&settings) {
+        if self.key_manager.has_any_configured_key().unwrap_or(false) {
             let context = build_user_context_prompt(&self.db, DEFAULT_USER_ID)?;
-            match provider.analyze_food(input, &context).await {
-                Ok(resp) => {
-                    if let Ok(validated) = parse_and_validate_food_response(&resp.text) {
-                        let _ = ai_repo
-                            .add_token_usage(resp.usage.prompt_tokens, resp.usage.completion_tokens);
+            match self
+                .groq_provider
+                .analyze_food_with_context(input, &context)
+                .await
+            {
+                Ok(completion) => {
+                    if let Ok(validated) = parse_and_validate_food_response(&completion.text) {
                         let pending = food_repo.save_pending_estimate(
                             DEFAULT_USER_ID,
                             input,
-                            provider.name(),
+                            &format!("groq ({})", completion.slot_used.label()),
                             &validated,
                         )?;
                         return Ok((pending, true));
                     }
                 }
                 Err(e) => {
-                    log::warn!("AI food analysis failed, falling back to local DB: {}", e);
+                    log::warn!("Groq food analysis fallback to local DB: {}", e.safe_user_message());
                 }
             }
         }
 
-        // Offline / unconfigured fallback using local Indian food catalog
         let catalog = food_repo.list_all_foods()?;
         let offline_resp = parse_offline_food_input(input, &catalog);
-        let pending =
-            food_repo.save_pending_estimate(DEFAULT_USER_ID, input, "offline_catalog", &offline_resp)?;
+        let pending = food_repo.save_pending_estimate(
+            DEFAULT_USER_ID,
+            input,
+            "offline_catalog",
+            &offline_resp,
+        )?;
         Ok((pending, false))
     }
 
@@ -434,18 +500,19 @@ impl AppService {
         let ai_repo = AiRepository::new(&self.db);
         ai_repo.append_message(DEFAULT_USER_ID, AiChatRole::User, question, None, None)?;
 
-        let settings = ai_repo.get_ai_settings()?;
-        let provider = build_provider(&settings)?;
         let context = build_user_context_prompt(&self.db, DEFAULT_USER_ID)?;
+        let completion = self
+            .groq_provider
+            .chat_with_context(&context, question)
+            .await
+            .map_err(|e| anyhow::anyhow!("{}", e.safe_user_message()))?;
 
-        let response = provider.chat(&context, question).await?;
-        let _ = ai_repo.add_token_usage(response.usage.prompt_tokens, response.usage.completion_tokens);
         ai_repo.append_message(
             DEFAULT_USER_ID,
             AiChatRole::Assistant,
-            &response.text,
-            Some(&response.provider_name),
-            Some(response.usage.total_tokens),
+            &completion.text,
+            Some(&format!("groq ({})", completion.slot_used.label())),
+            Some(completion.total_tokens),
         )
     }
 
@@ -460,26 +527,18 @@ impl AppService {
         let rem_protein = (snap.goals.protein_target_g - snap.nutrition.consumed.protein_g).max(0.0);
         let rem_kcal = snap.nutrition.remaining_calories.max(250.0);
 
-        if use_ai {
-            let ai_repo = AiRepository::new(&self.db);
-            let settings = ai_repo.get_ai_settings()?;
-            if let Ok(provider) = build_provider(&settings) {
-                let base_ctx = build_user_context_prompt(&self.db, DEFAULT_USER_ID)?;
-                let prompt = format!(
-                    "{}\n\nBUDGET REQUEST:\nRemaining budget: ₹{:.0}\nCooking availability: {:?}\nAvailable ingredients: [{}]\nSuggest 4 affordable Indian meal options fitting this exact budget and cooking constraint.",
-                    base_ctx,
-                    remaining_budget_inr,
-                    cooking_availability,
-                    available_ingredients.join(", ")
-                );
-                if let Ok(resp) = provider.generate_meal_plan(&prompt).await {
-                    if let Ok(options) = parse_and_validate_meal_plan(&resp.text) {
-                        let _ = ai_repo.add_token_usage(
-                            resp.usage.prompt_tokens,
-                            resp.usage.completion_tokens,
-                        );
-                        return Ok((options, true));
-                    }
+        if use_ai && self.key_manager.has_any_configured_key().unwrap_or(false) {
+            let base_ctx = build_user_context_prompt(&self.db, DEFAULT_USER_ID)?;
+            let prompt = format!(
+                "{}\n\nBUDGET REQUEST:\nRemaining budget: ₹{:.0}\nCooking availability: {:?}\nAvailable ingredients: [{}]\nSuggest 4 affordable Indian meal options fitting this exact budget and cooking constraint.",
+                base_ctx,
+                remaining_budget_inr,
+                cooking_availability,
+                available_ingredients.join(", ")
+            );
+            if let Ok(completion) = self.groq_provider.generate_meal_plan_detailed(&prompt).await {
+                if let Ok(options) = parse_and_validate_meal_plan(&completion.text) {
+                    return Ok((options, true));
                 }
             }
         }
@@ -708,6 +767,23 @@ impl AppService {
             json_backup_path.display().to_string(),
             db_backup_path.display().to_string(),
         ))
+    }
+}
+
+fn bootstrap_env_groq_keys(key_manager: &ApiKeyManager) {
+    let vars = [
+        (KeySlot::Key1, "GROQ_API_KEY_1"),
+        (KeySlot::Key1, "GROQ_API_KEY"),
+        (KeySlot::Key2, "GROQ_API_KEY_2"),
+        (KeySlot::Key3, "GROQ_API_KEY_3"),
+    ];
+    for (slot, env_name) in vars {
+        if let Ok(val) = std::env::var(env_name) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() && key_manager.get_key_secret(slot).ok().flatten().is_none() {
+                let _ = key_manager.add_or_update_key(slot, trimmed);
+            }
+        }
     }
 }
 

@@ -1,11 +1,17 @@
 pub mod context_builder;
-pub mod food_analyzer;
-pub mod gemini;
+pub mod error;
+pub mod failover;
 pub mod groq;
 pub mod habit_analyzer;
-pub mod meal_planner;
+pub mod key_manager;
+pub mod key_storage;
 pub mod prompts;
 pub mod provider;
-pub mod proxy;
+pub mod response_parser;
 
-pub use provider::{build_provider, AiProvider, AiProviderResponse, TokenUsage};
+pub use error::{AIError, FailureCategory};
+pub use failover::{FailoverCompletion, FailoverManager};
+pub use groq::GroqProvider;
+pub use key_manager::{ApiKeyManager, GroqByokConfig, KeyHealthMetadata, KeyValidityStatus, RotationStrategy};
+pub use key_storage::{KeySlot, KeyStorage, MemoryKeyStorage, NativeKeystoreStorage};
+pub use provider::AIProvider;

@@ -299,6 +299,41 @@ html, body {{
   color: var(--cc-danger);
   font-size: 13px;
 }}
+
+@keyframes ccFloat {{
+  0%, 100% {{ transform: translateY(0px); }}
+  50% {{ transform: translateY(-4px); }}
+}}
+
+@keyframes ccFadeUp {{
+  from {{ opacity: 0; transform: translateY(6px); }}
+  to {{ opacity: 1; transform: translateY(0px); }}
+}}
+
+@keyframes ccPulseSoft {{
+  0%, 100% {{ transform: scale(1); }}
+  50% {{ transform: scale(1.03); }}
+}}
+
+.cc-sticker {{
+  width: 56px;
+  height: 56px;
+  object-fit: contain;
+  border-radius: 14px;
+  flex-shrink: 0;
+}}
+
+.cc-sticker-float {{
+  animation: ccFloat 4.2s ease-in-out infinite;
+}}
+
+.cc-sticker-pulse {{
+  animation: ccPulseSoft 3.6s ease-in-out infinite;
+}}
+
+.cc-card {{
+  animation: ccFadeUp 0.28s ease-out;
+}}
 "#,
         bg = t.bg,
         surface = t.surface,

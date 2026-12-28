@@ -71,7 +71,7 @@ pub fn ProfileScreen(
                     class: "cc-btn cc-btn-outline",
                     style: "text-align: left;",
                     onclick: move |_| on_open_subpage.call(SettingsSubpage::Ai),
-                    "🤖 AI Provider & API Keys (Gemini / Groq / Proxy)"
+                    "🤖 Groq BYOK & Failover Settings (3 Keys)"
                 }
                 button {
                     class: "cc-btn cc-btn-outline",

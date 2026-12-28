@@ -28,7 +28,6 @@ impl AndroidNativeBridge {
             .context("failed to attach thread to JVM")?;
         let ctx_obj = unsafe { JObject::from_raw(android_ctx.context().cast()) };
         let res = f(&mut env, &ctx_obj);
-        // Do not drop `ctx_obj` reference owned by ndk_context.
         std::mem::forget(ctx_obj);
         res
     }
@@ -148,6 +147,43 @@ impl NativeBridge for AndroidNativeBridge {
             let parsed: HealthConnectActivityPayload = serde_json::from_str(&json_str)
                 .map_err(|e| anyhow!("invalid Health Connect payload: {}", e))?;
             Ok(Some(parsed))
+        })
+    }
+
+    fn save_encrypted_secrets(&self, json: &str) -> Result<()> {
+        self.with_context(|env, ctx| {
+            let jjson = env.new_string(json)?;
+            let ok = env
+                .call_method(
+                    ctx,
+                    "bridgeSaveEncryptedSecrets",
+                    "(Ljava/lang/String;)Z",
+                    &[JValue::Object(&jjson)],
+                )?
+                .z()?;
+            if !ok {
+                return Err(anyhow!("Android Keystore encryption failed"));
+            }
+            Ok(())
+        })
+    }
+
+    fn load_encrypted_secrets(&self) -> Result<String> {
+        self.with_context(|env, ctx| {
+            let obj = env
+                .call_method(
+                    ctx,
+                    "bridgeLoadEncryptedSecrets",
+                    "()Ljava/lang/String;",
+                    &[],
+                )?
+                .l()?;
+            if obj.is_null() {
+                return Ok("{}".to_string());
+            }
+            let jstr = JString::from(obj);
+            let json_str: String = env.get_string(&jstr)?.into();
+            Ok(json_str)
         })
     }
 }
